@@ -10,6 +10,11 @@
 
 **Related project**: [PolyChain Blockchain Simulator](https://github.com/yuzheng2026/QtWidgetsApplication1)
 
+⚠️ **IMPORTANT DISCLAIMER: USER SPACE ONLY**
+This library heavily utilizes C++ Standard Template Library (STL), dynamic memory allocation, and SIMD (SSE/AVX) instructions. 
+It is strictly designed for **User Space** applications. 
+**DO NOT** compile or link this library into Kernel Space (e.g., Linux Kernel Modules) or bare-metal environments. If you intend to use SIMD instructions in kernel space, you MUST handle FPU context switching (e.g., `kernel_fpu_begin()` and `kernel_fpu_end()`) and avoid C++ runtime overhead.
+
 A high‑speed polynomial / formal power series library for **x86‑64** with **SSE3 / AVX / AVX‑512** and **FMA3** acceleration.  
 All operations use FFT‑based convolution and are optimised for **double** precision.  
 The library is now **single‑header only** (`poly_avx.hpp`) with built‑in runtime CPU dispatch. No extra `.cpp` files are required.  
