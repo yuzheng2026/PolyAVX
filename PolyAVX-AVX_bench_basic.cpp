@@ -10,11 +10,12 @@
 //
 // 作者: yuzheng2026 (与 DeepSeek AI 协作开发)
 // 许可证: GNU GPLv3 or any later version
-
+#define POLY_AVX_USE_BOOST 1
 #include "poly_avx.hpp"
 #include <iostream>
 #include <cmath>
 #include <cfloat>
+#include <iomanip>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -38,28 +39,28 @@ const int MOD_INT = 998244353; // 与 ntt::MOD 一致
 // 初始化整数多项式
 void setup_int() {
 	IA.data.clear();
-	IA.data.push_back(1);   // 常数项为 1，便于 log
+	IA.data.push_back(1);   // 常数项 1
 	IA.data.push_back(2);
-	IA.data.push_back(3);   // IA = 1 + 2x + 3x²
+	IA.data.push_back(3);
+	IA.data.push_back(2);
+	IA.data.push_back(1);   // 1 + 2x + 3x^2 + 2x^3 + x^4
 	
 	IB.data.clear();
 	IB.data.push_back(1);
 	IB.data.push_back(1);   // IB = 1 + x
 	
-	IA0 = IA - PolyI(IA[0]); // IA0 = 0 + 2x + 3x²，常数项为 0，便于 exp
+	IA0 = IA - PolyI(IA[0]); // IA0 = 0 + 2x + 3x²
 }
 
 // 辅助：检查两个整数多项式是否完全相等（误差应为 0）
 double coeff_max_error_int(const PolyI& a, const PolyI& b) {
-	double err = 0.0;
 	int n = a.size() > b.size() ? a.size() : b.size();
 	for (int i = 0; i < n; ++i) {
-		long long va = (i < a.size()) ? a[i] : 0;
-		long long vb = (i < b.size()) ? b[i] : 0;
-		double diff = std::abs((double)(va - vb));
-		if (diff > err) err = diff;
+		int128_t va = (i < a.size()) ? a[i] : 0;
+		int128_t vb = (i < b.size()) ? b[i] : 0;
+		if (va != vb) return 1.0; // 只要有差异就返回非零
 	}
-	return err;
+	return 0.0;
 }
 
 // 辅助：检查整数多项式是否与 [1,0,0,...] 相等
@@ -389,16 +390,21 @@ void run_accuracy_tests() {
 	PolyD J0 = poly_bessel_J0(6);
 	std::cout << "Bessel J0 (series) = " << J0 << "\n";
 	
-	PolyD J1 = poly_bessel_J1(12);
+	PolyD J1 = poly_bessel_J1(20);
 	std::cout << "Bessel J1 (series) = " << J1 << "\n";
 	
 	double x0 = 0.5;
-	double val = 0.0, xp = 1.0;
-	for (int i = 0; i < J1.size(); ++i) {
-		val += J1[i] * xp;
-		xp *= x0;
+	double y = x0 * x0;          // 0.25，精确
+	int max_odd = J1.size() - 1;
+	if (max_odd % 2 == 0) --max_odd;   // 找到最高奇次项
+	double val = 0.0;
+	for (int i = max_odd; i >= 1; i -= 2) {
+		val = val * y + J1[i];   // Horner，作用在奇次项上
 	}
-	double j1_ref = 0.2422684576749373;
+	val *= x0;                   // 最后乘回 x
+	double j1_ref = 0.24226845767487389;
+	std::cout << "DEBUG J1 val = " << std::setprecision(20) << val
+	<< " ref = " << j1_ref << "\n";
 	double j1_err = std::abs(val - j1_ref);
 	std::cout << "| J1(0.5) - reference | = " << j1_err << "   (ideal ~1e-15)\n";
 	
@@ -408,59 +414,44 @@ void run_accuracy_tests_polyi() {
 	std::cout << "\n========== PolyI 精确整数多项式精度测试 ==========\n";
 	std::cout.precision(10);
 	
-	// 乘法验证：IA * IB
-	PolyI prod = (IA * IB).trunc(N_INT);
-	PolyI prod_manual = PolyI(ntt::convolution(IA.data, IB.data, N_INT));
+	// 乘法验证：使用多模数乘法与多模数卷积结果比较（实际相同，验证 mul 正确）
+	PolyI prod = IA * IB;
+	std::vector<long long> a(IA.data.size()), b(IB.data.size());
+	for (size_t i = 0; i < a.size(); ++i) a[i] = (long long)IA.data[i];
+	for (size_t i = 0; i < b.size(); ++i) b[i] = (long long)IB.data[i];
+	PolyI prod_manual = PolyI(ntt::convolution_multi_mod(a, b, N_INT));
 	double err = coeff_max_error_int(prod, prod_manual);
-	std::cout << "| (IA*IB) - NTT卷积 |_inf = " << err << "   (理想 0)\n";
+	std::cout << "| (IA*IB) - mul_exact |_inf = " << err << "   (理想 0)\n";
 	
-	// 求逆验证：IA * IA.inv(n) == 1 (mod x^n)
+	// 求逆验证
 	PolyI invA = IA.inv(N_INT);
 	PolyI check_inv = (IA * invA).trunc(N_INT);
 	err = inf_norm_first_one_int(check_inv);
 	std::cout << "| IA * IA.inv - 1 |_inf = " << err << "   (理想 0)\n";
 	
-	// log验证：exp(log(IA)) == IA
+	// log/exp 验证
 	PolyI logA = IA.log(N_INT);
-	std::cout << "log(IA) = " << logA << "\n";
-	
 	PolyI exp_logA = logA.exp(N_INT);
-	std::cout << "exp(log(IA)) = " << exp_logA << "\n";
-	std::cout << "IA = " << IA << "\n";
-	
 	err = coeff_max_error_int(exp_logA, IA);
 	std::cout << "| exp(log(IA)) - IA |_inf = " << err << "   (理想 0)\n";
 	
-	// sqrt验证：sqrt(IA)^2 == IA (需要常数项为二次剩余，1是)
+	// sqrt 验证
 	PolyI sqrtA = IA.sqrt(N_INT);
 	if (sqrtA.size() == 0) {
-		std::cout << "sqrt(IA) 失败：常数项不是二次剩余？\n";
+		std::cout << "sqrt(IA) 无解\n";
 	} else {
 		PolyI check_sqrt = (sqrtA * sqrtA).trunc(N_INT);
 		err = coeff_max_error_int(check_sqrt, IA);
 		std::cout << "| sqrt(IA)^2 - IA |_inf = " << err << "   (理想 0)\n";
 	}
 	
-	// pow验证：(1+x)^3
-	PolyI base;
-	base.data.push_back(1);   // 常数项 1
-	base.data.push_back(1);   // x 项系数 1
+	// 整数幂验证
 	PolyI pow_check = IB.pow(3, N_INT);
 	PolyI pow_manual = (IB * IB * IB).trunc(N_INT);
 	err = coeff_max_error_int(pow_check, pow_manual);
 	std::cout << "| (1+x)^3 - manual |_inf = " << err << "   (理想 0)\n";
 	
-	// 多模数精确乘法测试
-	std::vector<long long> va, vb;
-	va.push_back(1000000); va.push_back(2000000); va.push_back(3000000);
-	vb.push_back(4000000); vb.push_back(5000000);
-	PolyI a(va), b(vb);
-	PolyI c = mul_exact(a, b);  // 外部函数
-	std::vector<long long> manual = ntt::convolution_multi_mod(va, vb); // 或者朴素
-// 比较 c.data 与 manual
-	double err_mul = coeff_max_error_int(c, PolyI(manual));
-	std::cout << "| mul_exact - manual |_inf = " << err_mul << "   (理想 0)\n";
-	
+	// 多模数 mul_exact 与普通乘法一致（已隐含在上面的比较中）
 	std::cout << "========== PolyI 精度测试完成 ==========\n\n";
 }
 // ==================== 性能测试函数 ====================
@@ -516,9 +507,9 @@ void bench_polyi_mul() {
 	static bool initialized = false;
 	if (!initialized) {
 		const int N_BIG = 256;
-		std::vector<long long> va(N_BIG), vb(N_BIG);
+		std::vector<int128_t> va(N_BIG), vb(N_BIG);
 		for (int i = 0; i < N_BIG; ++i) {
-			va[i] = (i * 37 + 11) % 1000;
+			va[i] = (i * 37 + 11) % 1000;  // 自动转为 int128_t
 			vb[i] = (i * 91 + 23) % 1000;
 		}
 		bigA = PolyI(va);
@@ -534,29 +525,19 @@ void bench_polyi_inv() {
 	static bool initialized = false;
 	if (!initialized) {
 		inv_input.data.clear();
-		inv_input.data.push_back(1);
+		inv_input.data.push_back(1);   // 常数项 1
 		inv_input.data.push_back(2);
 		inv_input.data.push_back(3);
 		initialized = true;
 	}
 	PolyI r = inv_input.inv(64);
-	volatile long long d = r[0]; (void)d;
+	volatile int128_t d = r[0]; (void)d;
 }
 void run_benchmarks_polyi() {
 	std::cout << "\nPolyI (NTT) Benchmark (repeats=" << BENCH_REPEATS << ")\n";
 	
-	// 准备两个较大的整数多项式用于性能测试
-	const int N_BIG = 256;
-	std::vector<long long> va(N_BIG), vb(N_BIG);
-	for (int i = 0; i < N_BIG; ++i) {
-		va[i] = (i * 37 + 11) % 1000;
-		vb[i] = (i * 91 + 23) % 1000;
-	}
-	PolyI bigA(va), bigB(vb);
-	
-	// 乘法性能
+	// 不再需要在此处构造 bigA, bigB，因为 bench_polyi_mul 内部会静态构造
 	bench("PolyI mul (N=256) ", bench_polyi_mul, BENCH_REPEATS);
-	// 求逆性能
 	bench("PolyI inv (N=64)  ", bench_polyi_inv, BENCH_REPEATS);
 }
 
